@@ -95,7 +95,7 @@ def test_order_inventory_snapshot_and_permissions(client):
     assert client.get(f"/orders/{oid}").status_code == 404
     logout(client)
     login(client, "admin@demo.shop", "DemoAdmin123!")
-    assert "Administrator dashboard" in client.get("/admin").text
+    assert "Store overview" in client.get("/admin").text
     assert "First Buyer" in client.get("/admin/orders").text
     # Only a valid transition is allowed.
     page = client.get(f"/orders/{oid}")
@@ -273,3 +273,41 @@ def test_user_management(client):
     assert client.post(f"/admin/users/{uid}/status", data={"active":1,"csrf":csrf_from(page)}).status_code == 200
     logout(client)
     assert login(client, "new@example.com", "password123").status_code == 200
+
+
+def test_dashboard_metrics(client):
+    register(client, "Report Buyer", "report@example.com")
+    login(client, "report@example.com", "password123")
+    client.post('/cart/add/1',data={'quantity':'1','csrf':csrf_from(client.get('/products/1'))})
+    assert 'Order placed' in checkout(client).text
+    logout(client)
+    login(client, 'admin@demo.shop', 'DemoAdmin123!')
+    page=client.get('/admin')
+    assert page.status_code == 200
+    for marker in ['Store overview','Delivered order value','Order status breakdown','Inventory alerts','Recent orders','Report Buyer','Test Notebook']:
+        assert marker in page.text
+
+
+def test_remove_inactive_cart_item(client):
+    register(client, 'Cart Buyer', 'cart@example.com')
+    login(client, 'cart@example.com', 'password123')
+    client.post('/cart/add/1',data={'quantity':'1','csrf':csrf_from(client.get('/products/1'))})
+    with shop.connect() as db:
+        db.execute('UPDATE products SET is_active=0 WHERE id=1')
+    response=client.post('/api/cart/quantity/1',data={'quantity':'0','csrf':csrf_from(client.get('/cart'))})
+    assert response.status_code==200 and response.json()['quantity']==0
+    with shop.connect() as db:
+        assert db.execute('SELECT COUNT(*) FROM cart_items').fetchone()[0]==0
+
+
+def test_input_bounds_and_phone(client):
+    assert shop.valid_int('2147483648') is None
+    assert shop.price_to_cents('21474836.48') is None
+    assert register(client,'Long Password','long@example.com','a'*129).status_code==400
+    register(client,'Phone Buyer','phone@example.com')
+    login(client,'phone@example.com','password123')
+    client.post('/cart/add/1',data={'quantity':'1','csrf':csrf_from(client.get('/products/1'))})
+    result=client.post('/checkout',data={'recipient':'Phone Buyer','phone':'abcdef','address':'123 Test Street','csrf':csrf_from(client.get('/checkout'))})
+    assert result.status_code==400
+    with shop.connect() as db:
+        assert db.execute('SELECT COUNT(*) FROM orders').fetchone()[0]==0
